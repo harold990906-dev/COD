@@ -1,0 +1,1354 @@
+<!DOCTYPE html>
+<html lang="zh-TW">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>代號：鐵壁行動 - 現代軍事基地 3D 第一人稱射擊</title>
+  <!-- 載入 Tailwind CSS 進行戰術 HUD 介面排版 -->
+  <script src="https://cdn.tailwindcss.com"></script>
+  <!-- 載入 Three.js 3D 引擎 -->
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+  <style>
+    @import url('https://fonts.googleapis.com/css2?family=Noto+Sans+TC:wght@400;700;900&family=Share+Tech+Mono&display=swap');
+
+    * {
+      box-sizing: border-box;
+      user-select: none;
+    }
+
+    body, html {
+      margin: 0;
+      padding: 0;
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background-color: #0b0f14;
+      font-family: 'Noto Sans TC', sans-serif;
+    }
+
+    .mono-font {
+      font-family: 'Share Tech Mono', monospace;
+    }
+
+    #game-canvas {
+      display: block;
+      width: 100vw;
+      height: 100vh;
+    }
+
+    /* 動態準心線條 */
+    .crosshair-line {
+      position: absolute;
+      background-color: #38bdf8;
+      box-shadow: 0 0 4px rgba(56, 189, 248, 0.9);
+      transition: transform 0.06s ease-out;
+    }
+
+    /* 受傷紅框閃爍 */
+    #damage-vignette {
+      pointer-events: none;
+      box-shadow: inset 0 0 90px rgba(239, 68, 68, 0.85);
+      opacity: 0;
+      transition: opacity 0.15s ease-out;
+    }
+
+    /* 擊中標記 X 動畫 */
+    @keyframes hitPop {
+      0% { transform: translate(-50%, -50%) scale(1.4); opacity: 1; }
+      100% { transform: translate(-50%, -50%) scale(0.9); opacity: 0; }
+    }
+    .hit-marker-active {
+      animation: hitPop 0.22s ease-out forwards;
+    }
+
+    /* 戰術掃描線背景 */
+    .tactical-grid-bg {
+      background-image: 
+        linear-gradient(rgba(16, 185, 129, 0.06) 1px, transparent 1px),
+        linear-gradient(90deg, rgba(16, 185, 129, 0.06) 1px, transparent 1px);
+      background-size: 24px 24px;
+    }
+  </style>
+</head>
+<body>
+
+  <!-- 3D 遊戲畫布容器 -->
+  <div id="canvas-container" class="relative w-full h-full"></div>
+
+  <!-- 受傷螢幕邊緣紅光 -->
+  <div id="damage-vignette" class="fixed inset-0 z-10"></div>
+
+  <!-- 遊戲進行中 HUD 戰術抬頭顯示器 -->
+  <div id="hud" class="fixed inset-0 z-20 pointer-events-none hidden">
+    
+    <!-- 左上角：戰術雷達小地圖 + 任務波次 -->
+    <div class="absolute top-4 left-4 flex items-start gap-4">
+      <div class="relative w-32 h-32 sm:w-36 sm:h-36 rounded-full border-2 border-emerald-500/70 bg-slate-950/80 shadow-lg overflow-hidden backdrop-blur-sm">
+        <canvas id="minimap" width="144" height="144" class="w-full h-full"></canvas>
+        <div class="absolute bottom-1 w-full text-center text-[10px] text-emerald-400 mono-font tracking-widest">RADAR</div>
+      </div>
+
+      <div class="bg-slate-950/75 border-l-4 border-emerald-500 px-4 py-2.5 rounded-r-lg backdrop-blur-sm text-white">
+        <div class="text-xs text-emerald-400 font-bold tracking-wider">行動代號：鐵壁</div>
+        <div class="text-lg sm:text-xl font-black mt-0.5">第 <span id="hud-wave" class="text-amber-400 mono-font">1</span> 波攻勢</div>
+        <div class="text-xs text-slate-300 mt-1">
+          剩餘敵軍：<span id="hud-enemies" class="text-rose-400 font-bold mono-font text-sm">0</span> 單位
+        </div>
+      </div>
+    </div>
+
+    <!-- 右上角：擊殺數與分數 -->
+    <div class="absolute top-4 right-4 bg-slate-950/75 border-r-4 border-sky-500 px-4 py-2.5 rounded-l-lg backdrop-blur-sm text-right text-white">
+      <div class="text-xs text-sky-400 font-bold tracking-wider">戰術積分</div>
+      <div id="hud-score" class="text-2xl sm:text-3xl font-black mono-font text-white">0000</div>
+      <div class="text-xs text-slate-300 mt-0.5">
+        擊毀目標：<span id="hud-kills" class="text-amber-400 font-bold mono-font">0</span>
+      </div>
+    </div>
+
+    <!-- 畫面正中央：動態準心與擊中提示 -->
+    <div id="crosshair" class="fixed top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 w-12 h-12">
+      <!-- 中心微點 -->
+      <div class="absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 w-1 h-1 rounded-full bg-emerald-400"></div>
+      <!-- 上下左右準線 -->
+      <div id="ch-top" class="crosshair-line w-[2px] h-2.5 left-1/2 -translate-x-1/2 top-1"></div>
+      <div id="ch-bottom" class="crosshair-line w-[2px] h-2.5 left-1/2 -translate-x-1/2 bottom-1"></div>
+      <div id="ch-left" class="crosshair-line h-[2px] w-2.5 top-1/2 -translate-y-1/2 left-1"></div>
+      <div id="ch-right" class="crosshair-line h-[2px] w-2.5 top-1/2 -translate-y-1/2 right-1"></div>
+    </div>
+
+    <!-- 擊中敵人時的紅色 X 標記 -->
+    <div id="hit-marker" class="fixed top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 opacity-0 pointer-events-none">
+      <svg width="28" height="28" viewBox="0 0 28 28" fill="none">
+        <path d="M6 6L11 11M22 6L17 11M6 22L11 17M22 22L17 17" stroke="#ef4444" stroke-width="2.5" stroke-linecap="round"/>
+      </svg>
+    </div>
+
+    <!-- 中央下方系統提示（例如：換彈中、新一波來襲） -->
+    <div id="center-banner" class="fixed top-1/4 left-1/2 -translate-x-1/2 text-center opacity-0 transition-opacity duration-300">
+      <div id="banner-text" class="bg-slate-950/85 border border-amber-500/70 text-amber-300 px-6 py-2 rounded-lg font-bold tracking-widest text-sm sm:text-base shadow-lg">
+        警告：偵測到敵方單位接近
+      </div>
+    </div>
+
+    <!-- 左下角：裝甲與生命值 -->
+    <div class="absolute bottom-5 left-5 bg-slate-950/80 border border-slate-700/80 px-4 py-3 rounded-xl backdrop-blur-md w-60 sm:w-68">
+      <div class="flex justify-between items-end mb-1.5">
+        <span class="text-xs font-bold text-emerald-400 tracking-wider">作戰服生命值 (HP)</span>
+        <span id="hud-hp-text" class="text-2xl font-black mono-font text-white">100</span>
+      </div>
+      <div class="w-full h-3 bg-slate-800 rounded-full overflow-hidden p-0.5">
+        <div id="hud-hp-bar" class="h-full bg-gradient-to-r from-emerald-500 to-teal-400 rounded-full transition-all duration-150" style="width: 100%;"></div>
+      </div>
+    </div>
+
+    <!-- 右下角：武器與彈藥狀態 -->
+    <div class="absolute bottom-5 right-5 bg-slate-950/80 border border-slate-700/80 px-5 py-3 rounded-xl backdrop-blur-md text-right">
+      <div class="text-xs font-bold text-sky-400 tracking-wider">M4A1 戰術卡賓槍 // 全自動</div>
+      <div class="flex items-baseline justify-end gap-1.5 mt-1">
+        <span id="hud-ammo" class="text-3xl sm:text-4xl font-black mono-font text-white">30</span>
+        <span class="text-slate-400 font-bold mono-font text-lg">/ <span id="hud-reserve">120</span></span>
+      </div>
+      <div id="reload-hint" class="text-[11px] text-amber-400 font-bold mt-0.5 h-4">
+        [R] 鍵更換彈匣
+      </div>
+    </div>
+  </div>
+
+  <!-- 開始 / 暫停 任務簡報遮罩 -->
+  <div id="start-overlay" class="fixed inset-0 z-30 flex items-center justify-center bg-slate-950/85 tactical-grid-bg backdrop-blur-md p-4">
+    <div class="max-w-xl w-full bg-slate-900/95 border border-emerald-500/40 rounded-2xl p-6 sm:p-8 shadow-2xl text-white">
+      <div class="inline-block bg-emerald-500/20 border border-emerald-500/50 text-emerald-300 text-xs font-bold px-3 py-1 rounded-full mb-3 tracking-wider">
+        TACTICAL FPS PROTOTYPE // 現代軍事基地
+      </div>
+      <h1 class="text-3xl sm:text-4xl font-black tracking-tight text-white mb-2">
+        代號：鐵壁防線
+      </h1>
+      <p class="text-slate-300 text-sm sm:text-base leading-relaxed mb-6">
+        敵方無人作戰單位已滲透我方前線軍事基地。利用貨櫃與混凝土掩體進行周旋，清除所有入侵目標並守住陣地！
+      </p>
+
+      <!-- 操作說明卡片 -->
+      <div class="grid grid-cols-2 sm:grid-cols-3 gap-2.5 mb-7 text-xs sm:text-sm">
+        <div class="bg-slate-800/80 border border-slate-700 p-3 rounded-xl">
+          <div class="text-emerald-400 font-bold mb-1">W A S D</div>
+          <div class="text-slate-300">戰術移動</div>
+        </div>
+        <div class="bg-slate-800/80 border border-slate-700 p-3 rounded-xl">
+          <div class="text-emerald-400 font-bold mb-1">滑鼠移動</div>
+          <div class="text-slate-300">第一人稱瞄準</div>
+        </div>
+        <div class="bg-slate-800/80 border border-slate-700 p-3 rounded-xl">
+          <div class="text-emerald-400 font-bold mb-1">滑鼠左鍵</div>
+          <div class="text-slate-300">開火射擊 (可連發)</div>
+        </div>
+        <div class="bg-slate-800/80 border border-slate-700 p-3 rounded-xl">
+          <div class="text-emerald-400 font-bold mb-1">R 鍵</div>
+          <div class="text-slate-300">更換彈匣</div>
+        </div>
+        <div class="bg-slate-800/80 border border-slate-700 p-3 rounded-xl">
+          <div class="text-emerald-400 font-bold mb-1">空白鍵 Space</div>
+          <div class="text-slate-300">跳躍跨越</div>
+        </div>
+        <div class="bg-slate-800/80 border border-slate-700 p-3 rounded-xl">
+          <div class="text-emerald-400 font-bold mb-1">Shift 鍵</div>
+          <div class="text-slate-300">戰術衝刺</div>
+        </div>
+      </div>
+
+      <button id="start-btn" class="w-full py-4 rounded-xl bg-gradient-to-r from-emerald-600 to-teal-500 hover:from-emerald-500 hover:to-teal-400 text-slate-950 font-black text-lg tracking-wider shadow-lg shadow-emerald-500/25 transition-all active:scale-[0.98] cursor-pointer">
+        點擊進入戰場 (鎖定滑鼠視角)
+      </button>
+      <p class="text-center text-xs text-slate-400 mt-3">
+        提示：遊戲中按 <span class="text-slate-200 font-bold">ESC</span> 可暫停並釋放滑鼠游標
+      </p>
+    </div>
+  </div>
+
+  <!-- 陣亡結算畫面 -->
+  <div id="gameover-overlay" class="fixed inset-0 z-40 hidden items-center justify-center bg-slate-950/90 backdrop-blur-md p-4">
+    <div class="max-w-md w-full bg-slate-900 border border-rose-500/50 rounded-2xl p-8 text-center shadow-2xl text-white">
+      <div class="text-rose-500 font-black text-sm tracking-widest mb-1">MISSION FAILED</div>
+      <h2 class="text-3xl font-black mb-4">作戰人員已陣亡</h2>
+      
+      <div class="bg-slate-800/80 rounded-xl p-4 mb-6 space-y-2 text-sm">
+        <div class="flex justify-between">
+          <span class="text-slate-400">防守波次</span>
+          <span id="final-wave" class="font-bold text-amber-400 mono-font">1</span>
+        </div>
+        <div class="flex justify-between">
+          <span class="text-slate-400">總擊毀敵軍</span>
+          <span id="final-kills" class="font-bold text-emerald-400 mono-font">0</span>
+        </div>
+        <div class="flex justify-between border-t border-slate-700 pt-2">
+          <span class="text-slate-300 font-bold">最終戰術積分</span>
+          <span id="final-score" class="font-black text-xl text-sky-400 mono-font">0</span>
+        </div>
+      </div>
+
+      <button id="restart-btn" class="w-full py-3.5 rounded-xl bg-rose-600 hover:bg-rose-500 text-white font-black text-base tracking-wider shadow-lg transition-all cursor-pointer">
+        重新部署作戰
+      </button>
+    </div>
+  </div>
+
+  <script>
+    /**
+     * ============================================================================
+     * 現代軍事基地 3D 第一人稱射擊遊戲 (單一檔案完整版)
+     * 技術棧：Three.js (3D 渲染) + Web Audio API (程式合成音效) + PointerLock API
+     * ============================================================================
+     */
+
+    // --- 1. 遊戲核心參數設定 (你可以隨時請 AI 幫你修改這些數值來調整手感) ---
+    const CONFIG = {
+      playerHeight: 1.75,        // 玩家視角高度 (公尺)
+      walkSpeed: 8.5,            // 正常移動速度
+      sprintSpeed: 14.0,         // Shift 衝刺速度
+      jumpForce: 8.2,            // 跳躍力道
+      gravity: 22.0,             // 重力加速度
+      mouseSensitivity: 0.0022,  // 滑鼠靈敏度
+      maxHp: 100,                // 玩家最大生命值
+      magSize: 30,               // 彈匣容量
+      initialReserve: 150,       // 備用彈藥量
+      fireRate: 0.11,            // 射速間隔 (秒)
+      reloadTime: 1.4,           // 換彈時間 (秒)
+      bulletDamage: 35,          // 每發子彈傷害
+      headshotMultiplier: 2.0,   // 爆頭傷害倍率
+      arenaSize: 80              // 軍事基地邊界大小
+    };
+
+    // --- 2. Web Audio API 程式合成戰術音效系統 (免外部音效檔，GitHub 部署零問題) ---
+    class SoundEngine {
+      constructor() {
+        this.ctx = null;
+      }
+
+      init() {
+        if (!this.ctx) {
+          this.ctx = new (window.AudioContext || window.webkitAudioContext)();
+        }
+        if (this.ctx.state === 'suspended') {
+          this.ctx.resume();
+        }
+      }
+
+      // 步槍開火音效 (白噪音爆破 + 低頻衝擊)
+      playGunshot() {
+        if (!this.ctx) return;
+        const now = this.ctx.currentTime;
+
+        // 1. 火藥爆破噪音
+        const bufferSize = this.ctx.sampleRate * 0.14;
+        const buffer = this.ctx.createBuffer(1, bufferSize, this.ctx.sampleRate);
+        const data = buffer.getChannelData(0);
+        for (let i = 0; i < bufferSize; i++) {
+          data[i] = (Math.random() * 2 - 1) * Math.exp(-i / (this.ctx.sampleRate * 0.035));
+        }
+        const noise = this.ctx.createBufferSource();
+        noise.buffer = buffer;
+
+        const filter = this.ctx.createBiquadFilter();
+        filter.type = 'bandpass';
+        filter.frequency.setValueAtTime(1100, now);
+        filter.Q.value = 0.8;
+
+        const noiseGain = this.ctx.createGain();
+        noiseGain.gain.setValueAtTime(0.45, now);
+        noiseGain.gain.exponentialRampToValueAtTime(0.01, now + 0.14);
+
+        noise.connect(filter);
+        filter.connect(noiseGain);
+        noiseGain.connect(this.ctx.destination);
+        noise.start(now);
+
+        // 2. 槍膛低頻重擊聲
+        const osc = this.ctx.createOscillator();
+        const oscGain = this.ctx.createGain();
+        osc.type = 'triangle';
+        osc.frequency.setValueAtTime(160, now);
+        osc.frequency.exponentialRampToValueAtTime(38, now + 0.09);
+
+        oscGain.gain.setValueAtTime(0.4, now);
+        oscGain.gain.exponentialRampToValueAtTime(0.01, now + 0.09);
+
+        osc.connect(oscGain);
+        oscGain.connect(this.ctx.destination);
+        osc.start(now);
+        osc.stop(now + 0.09);
+      }
+
+      // 擊中敵人的清脆提示音 (Hit Marker)
+      playHitMarker(isHeadshot = false) {
+        if (!this.ctx) return;
+        const now = this.ctx.currentTime;
+        const osc = this.ctx.createOscillator();
+        const gain = this.ctx.createGain();
+        osc.type = 'sine';
+        osc.frequency.setValueAtTime(isHeadshot ? 1450 : 950, now);
+        osc.frequency.exponentialRampToValueAtTime(isHeadshot ? 1900 : 600, now + 0.06);
+
+        gain.gain.setValueAtTime(0.25, now);
+        gain.gain.exponentialRampToValueAtTime(0.01, now + 0.06);
+
+        osc.connect(gain);
+        gain.connect(this.ctx.destination);
+        osc.start(now);
+        osc.stop(now + 0.06);
+      }
+
+      // 換彈金屬機械聲
+      playReload() {
+        if (!this.ctx) return;
+        const now = this.ctx.currentTime;
+        [0, 0.55, 1.05].forEach((offset, idx) => {
+          const osc = this.ctx.createOscillator();
+          const gain = this.ctx.createGain();
+          osc.type = 'square';
+          osc.frequency.setValueAtTime(idx === 2 ? 780 : 480, now + offset);
+          gain.gain.setValueAtTime(0.12, now + offset);
+          gain.gain.exponentialRampToValueAtTime(0.001, now + offset + 0.05);
+          osc.connect(gain);
+          gain.connect(this.ctx.destination);
+          osc.start(now + offset);
+          osc.stop(now + offset + 0.05);
+        });
+      }
+
+      // 空彈匣喀噠聲
+      playEmptyClick() {
+        if (!this.ctx) return;
+        const now = this.ctx.currentTime;
+        const osc = this.ctx.createOscillator();
+        const gain = this.ctx.createGain();
+        osc.type = 'square';
+        osc.frequency.setValueAtTime(900, now);
+        gain.gain.setValueAtTime(0.1, now);
+        gain.gain.exponentialRampToValueAtTime(0.001, now + 0.03);
+        osc.connect(gain);
+        gain.connect(this.ctx.destination);
+        osc.start(now);
+        osc.stop(now + 0.03);
+      }
+    }
+
+    const sound = new SoundEngine();
+
+    // --- 3. 全域變數與 Three.js 場景初始化 ---
+    let scene, camera, renderer;
+    let weaponGroup, muzzleFlash, muzzleLight;
+    let clock = new THREE.Clock();
+
+    // 遊戲狀態
+    let isPlaying = false;
+    let isGameOver = false;
+    let hp = CONFIG.maxHp;
+    let ammo = CONFIG.magSize;
+    let reserveAmmo = CONFIG.initialReserve;
+    let isReloading = false;
+    let reloadTimer = 0;
+    let fireCooldown = 0;
+    let isMouseDown = false;
+
+    let score = 0;
+    let kills = 0;
+    let wave = 1;
+
+    // 玩家物理與視角狀態
+    let yaw = 0;
+    let pitch = 0;
+    let velocity = new THREE.Vector3();
+    let isGrounded = true;
+    const keys = {};
+
+    // 場景物件陣列
+    const colliders = [];     // 建築物與掩體碰撞箱 (THREE.Box3)
+    const enemies = [];       // 敵人列表
+    const tracers = [];       // 子彈光束軌跡
+    const particles = [];     // 火花粒子
+
+    // UI DOM 參照
+    const hudEl = document.getElementById('hud');
+    const startOverlay = document.getElementById('start-overlay');
+    const gameoverOverlay = document.getElementById('gameover-overlay');
+    const minimapCanvas = document.getElementById('minimap');
+    const minimapCtx = minimapCanvas.getContext('2d');
+
+    function initThree() {
+      const container = document.getElementById('canvas-container');
+
+      // 建立場景與戰術陰天霧氣
+      scene = new THREE.Scene();
+      scene.background = new THREE.Color(0x8fa3b0);
+      scene.fog = new THREE.FogExp2(0x8fa3b0, 0.011);
+
+      // 建立第一人稱攝影機
+      camera = new THREE.PerspectiveCamera(72, window.innerWidth / window.innerHeight, 0.1, 250);
+      camera.rotation.order = 'YXZ';
+      camera.position.set(0, CONFIG.playerHeight, 22);
+      scene.add(camera);
+
+      // WebGL 渲染器
+      renderer = new THREE.WebGLRenderer({ antialias: true });
+      renderer.setSize(window.innerWidth, window.innerHeight);
+      renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+      renderer.shadowMap.enabled = true;
+      renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+      container.appendChild(renderer.domElement);
+
+      // 光照系統
+      setupLighting();
+
+      // 建造現代軍事基地環境
+      buildMilitaryBase();
+
+      // 建立第一人稱 M4A1 戰術步槍模型
+      buildFirstPersonWeapon();
+
+      // 監聽視窗縮放
+      window.addEventListener('resize', onWindowResize);
+    }
+
+    function setupLighting() {
+      // 半球環境光 (模擬天空散射與地面反光)
+      const hemiLight = new THREE.HemisphereLight(0xdbeafe, 0x334155, 0.75);
+      hemiLight.position.set(0, 50, 0);
+      scene.add(hemiLight);
+
+      // 太陽光方向光 (產生建築陰影)
+      const dirLight = new THREE.DirectionalLight(0xfffbeb, 1.1);
+      dirLight.position.set(35, 55, 25);
+      dirLight.castShadow = true;
+      dirLight.shadow.mapSize.width = 2048;
+      dirLight.shadow.mapSize.height = 2048;
+      dirLight.shadow.camera.near = 5;
+      dirLight.shadow.camera.far = 140;
+      const d = 48;
+      dirLight.shadow.camera.left = -d;
+      dirLight.shadow.camera.right = d;
+      dirLight.shadow.camera.top = d;
+      dirLight.shadow.camera.bottom = -d;
+      scene.add(dirLight);
+    }
+
+    // --- 4. 建造現代軍事基地場景 (地面、貨櫃、路障、瞭望塔、圍牆) ---
+    function buildMilitaryBase() {
+      // 1. 基地柏油與水泥地面
+      const groundGeo = new THREE.PlaneGeometry(CONFIG.arenaSize * 2, CONFIG.arenaSize * 2);
+      const groundMat = new THREE.MeshStandardMaterial({
+        color: 0x3b4248,
+        roughness: 0.88,
+        metalness: 0.1
+      });
+      const ground = new THREE.Mesh(groundGeo, groundMat);
+      ground.rotation.x = -Math.PI / 2;
+      ground.receiveShadow = true;
+      scene.add(ground);
+
+      // 戰術地面格線 (增加速度感與空間定位)
+      const gridHelper = new THREE.GridHelper(CONFIG.arenaSize * 2, 40, 0x1e293b, 0x475569);
+      gridHelper.position.y = 0.02;
+      scene.add(gridHelper);
+
+      // 基地中央直升機停機坪標誌 (H 字樣)
+      const padRing = new THREE.Mesh(
+        new THREE.RingGeometry(6.5, 7.2, 32),
+        new THREE.MeshBasicMaterial({ color: 0xeab308, side: THREE.DoubleSide })
+      );
+      padRing.rotation.x = -Math.PI / 2;
+      padRing.position.set(0, 0.03, 0);
+      scene.add(padRing);
+
+      // 2. 四周軍事基地混凝土圍牆
+      const wallMat = new THREE.MeshStandardMaterial({ color: 0x64748b, roughness: 0.9 });
+      const wallHeight = 6;
+      const half = CONFIG.arenaSize / 2;
+
+      const walls = [
+        { x: 0, z: -half, w: CONFIG.arenaSize, d: 2 },
+        { x: 0, z: half, w: CONFIG.arenaSize, d: 2 },
+        { x: -half, z: 0, w: 2, d: CONFIG.arenaSize },
+        { x: half, z: 0, w: 2, d: CONFIG.arenaSize }
+      ];
+      walls.forEach(w => {
+        createBoxObstacle(w.x, wallHeight / 2, w.z, w.w, wallHeight, w.d, wallMat);
+      });
+
+      // 3. 軍用貨櫃掩體 (軍綠色、海軍藍、鐵鏽紅)
+      const containerSpecs = [
+        { x: -14, z: -12, rotY: 0.2, color: 0x3f523a },   // 軍綠貨櫃
+        { x: 15, z: -15, rotY: -0.35, color: 0x2c4257 },  // 海軍藍貨櫃
+        { x: -18, z: 10, rotY: Math.PI / 2, color: 0x6e352c }, // 鐵鏽紅貨櫃
+        { x: 16, z: 12, rotY: 0.15, color: 0x3f523a },
+        { x: 0, z: -24, rotY: 0, color: 0x2c4257 }
+      ];
+
+      containerSpecs.forEach(c => {
+        const mat = new THREE.MeshStandardMaterial({ color: c.color, roughness: 0.65, metalness: 0.3 });
+        // 簡化碰撞為軸對齊包圍盒以確保流暢不卡牆
+        const w = Math.abs(Math.sin(c.rotY)) > 0.5 ? 2.8 : 6.5;
+        const d = Math.abs(Math.sin(c.rotY)) > 0.5 ? 6.5 : 2.8;
+        createBoxObstacle(c.x, 1.4, c.z, w, 2.8, d, mat);
+      });
+
+      // 4. 戰術混凝土掩體 (紐澤西護欄 / 沙包陣地) 與彈藥木箱
+      const concreteMat = new THREE.MeshStandardMaterial({ color: 0x94a3b8, roughness: 0.9 });
+      const crateMat = new THREE.MeshStandardMaterial({ color: 0x78553a, roughness: 0.8 });
+
+      const barriers = [
+        { x: -6, z: 6, w: 3.5, h: 1.2, d: 0.9 },
+        { x: 6, z: 6, w: 3.5, h: 1.2, d: 0.9 },
+        { x: -7, z: -6, w: 3.5, h: 1.2, d: 0.9 },
+        { x: 7, z: -6, w: 3.5, h: 1.2, d: 0.9 },
+        { x: 0, z: 14, w: 4.2, h: 1.2, d: 0.9 }
+      ];
+      barriers.forEach(b => createBoxObstacle(b.x, b.h / 2, b.z, b.w, b.h, b.d, concreteMat));
+
+      const crates = [
+        { x: -4.2, z: 6.5, s: 1.1 },
+        { x: 11, z: 2, s: 1.4 },
+        { x: -11, z: -2, s: 1.4 },
+        { x: 4, z: -18, s: 1.3 }
+      ];
+      crates.forEach(cr => createBoxObstacle(cr.x, cr.s / 2, cr.z, cr.s, cr.s, cr.s, crateMat));
+
+      // 5. 四角軍事瞭望塔 (視覺地標)
+      const towerPositions = [
+        [-34, -34], [34, -34], [-34, 34], [34, 34]
+      ];
+      const steelMat = new THREE.MeshStandardMaterial({ color: 0x334155, metalness: 0.6, roughness: 0.4 });
+      towerPositions.forEach(([tx, tz]) => {
+        createBoxObstacle(tx, 5, tz, 3.5, 10, 3.5, steelMat);
+        // 塔頂探照燈光球
+        const beacon = new THREE.Mesh(
+          new THREE.SphereGeometry(0.4, 8, 8),
+          new THREE.MeshBasicMaterial({ color: 0xf59e0b })
+        );
+        beacon.position.set(tx, 10.5, tz);
+        scene.add(beacon);
+      });
+    }
+
+    // 建立可碰撞的 3D 掩體並加入碰撞偵測清單
+    function createBoxObstacle(x, y, z, w, h, d, material) {
+      const geo = new THREE.BoxGeometry(w, h, d);
+      const mesh = new THREE.Mesh(geo, material);
+      mesh.position.set(x, y, z);
+      mesh.castShadow = true;
+      mesh.receiveShadow = true;
+      scene.add(mesh);
+
+      const box = new THREE.Box3().setFromObject(mesh);
+      colliders.push(box);
+      return mesh;
+    }
+
+    // --- 5. 建立第一人稱 M4A1 戰術步槍模型 (綁定在攝影機右下角) ---
+    function buildFirstPersonWeapon() {
+      weaponGroup = new THREE.Group();
+
+      const gunMetal = new THREE.MeshStandardMaterial({ color: 0x1e293b, metalness: 0.75, roughness: 0.3 });
+      const tanPolymer = new THREE.MeshStandardMaterial({ color: 0x7c6f5b, roughness: 0.7 });
+      const barrelMat = new THREE.MeshStandardMaterial({ color: 0x0f172a, metalness: 0.85, roughness: 0.2 });
+
+      // 機匣主體 (Upper & Lower Receiver)
+      const receiver = new THREE.Mesh(new THREE.BoxGeometry(0.065, 0.085, 0.32), gunMetal);
+      weaponGroup.add(receiver);
+
+      // 戰術魚骨護木 (Handguard)
+      const handguard = new THREE.Mesh(new THREE.BoxGeometry(0.058, 0.068, 0.28), tanPolymer);
+      handguard.position.set(0, 0.008, -0.28);
+      weaponGroup.add(handguard);
+
+      // 槍管 (Barrel)
+      const barrel = new THREE.Mesh(new THREE.CylinderGeometry(0.012, 0.012, 0.22, 12), barrelMat);
+      barrel.rotation.x = Math.PI / 2;
+      barrel.position.set(0, 0.012, -0.48);
+      weaponGroup.add(barrel);
+
+      // 彈匣 (Magazine)
+      const mag = new THREE.Mesh(new THREE.BoxGeometry(0.045, 0.16, 0.075), gunMetal);
+      mag.position.set(0, -0.1, -0.05);
+      mag.rotation.x = 0.18;
+      weaponGroup.add(mag);
+
+      // 全像瞄準鏡外框 (Holographic Sight)
+      const sightFrame = new THREE.Mesh(new THREE.BoxGeometry(0.052, 0.048, 0.07), barrelMat);
+      sightFrame.position.set(0, 0.065, -0.02);
+      weaponGroup.add(sightFrame);
+
+      // 瞄準鏡發光紅點
+      const redDot = new THREE.Mesh(
+        new THREE.SphereGeometry(0.004, 8, 8),
+        new THREE.MeshBasicMaterial({ color: 0xef4444 })
+      );
+      redDot.position.set(0, 0.068, -0.02);
+      weaponGroup.add(redDot);
+
+      // 槍口火光特效 (開火瞬間顯示)
+      const flashGeo = new THREE.ConeGeometry(0.07, 0.22, 8);
+      const flashMat = new THREE.MeshBasicMaterial({
+        color: 0xfbbf24,
+        transparent: true,
+        opacity: 0.9
+      });
+      muzzleFlash = new THREE.Mesh(flashGeo, flashMat);
+      muzzleFlash.rotation.x = -Math.PI / 2;
+      muzzleFlash.position.set(0, 0.012, -0.66);
+      muzzleFlash.visible = false;
+      weaponGroup.add(muzzleFlash);
+
+      // 槍口點光源 (照亮周圍環境)
+      muzzleLight = new THREE.PointLight(0xf59e0b, 0, 8);
+      muzzleLight.position.set(0, 0.05, -0.7);
+      weaponGroup.add(muzzleLight);
+
+      // 設定武器在畫面右下角的預設位置
+      weaponGroup.position.set(0.24, -0.22, -0.42);
+      camera.add(weaponGroup);
+    }
+
+    // --- 6. 敵方戰術作戰機器人生成與 AI 邏輯 ---
+    function spawnWave(waveNum) {
+      const enemyCount = 3 + waveNum * 2;
+      showBanner(`第 ${waveNum} 波敵軍來襲 — 偵測到 ${enemyCount} 個作戰單位`);
+
+      for (let i = 0; i < enemyCount; i++) {
+        spawnEnemy(waveNum);
+      }
+      updateHUD();
+    }
+
+    function spawnEnemy(waveNum) {
+      const enemyGroup = new THREE.Group();
+
+      // 裝甲軀幹
+      const bodyMat = new THREE.MeshStandardMaterial({ color: 0x1e293b, metalness: 0.6, roughness: 0.4 });
+      const armorMat = new THREE.MeshStandardMaterial({ color: 0x991b1b, roughness: 0.5 }); // 敵軍紅黑塗裝
+
+      const torso = new THREE.Mesh(new THREE.BoxGeometry(0.85, 1.15, 0.55), armorMat);
+      torso.position.y = 1.15;
+      torso.castShadow = true;
+      torso.userData = { isEnemyPart: true, isHead: false };
+      enemyGroup.add(torso);
+
+      // 頭部感測器 (爆頭判定區)
+      const head = new THREE.Mesh(new THREE.BoxGeometry(0.45, 0.42, 0.45), bodyMat);
+      head.position.y = 1.98;
+      head.castShadow = true;
+      head.userData = { isEnemyPart: true, isHead: true };
+      enemyGroup.add(head);
+
+      // 敵軍發光紅色護目鏡
+      const visor = new THREE.Mesh(
+        new THREE.BoxGeometry(0.38, 0.1, 0.05),
+        new THREE.MeshBasicMaterial({ color: 0xff2a2a })
+      );
+      visor.position.set(0, 1.98, 0.23);
+      enemyGroup.add(visor);
+
+      // 機械腿部底座
+      const legs = new THREE.Mesh(new THREE.CylinderGeometry(0.3, 0.38, 0.6, 12), bodyMat);
+      legs.position.y = 0.3;
+      legs.userData = { isEnemyPart: true, isHead: false };
+      enemyGroup.add(legs);
+
+      // 頭頂血條 (3D 平面)
+      const hpBg = new THREE.Mesh(
+        new THREE.PlaneGeometry(0.9, 0.1),
+        new THREE.MeshBasicMaterial({ color: 0x0f172a, side: THREE.DoubleSide })
+      );
+      hpBg.position.y = 2.42;
+      enemyGroup.add(hpBg);
+
+      const hpFill = new THREE.Mesh(
+        new THREE.PlaneGeometry(0.86, 0.07),
+        new THREE.MeshBasicMaterial({ color: 0xef4444, side: THREE.DoubleSide })
+      );
+      hpFill.position.set(0, 2.42, 0.01);
+      enemyGroup.add(hpFill);
+
+      // 隨機生成在基地邊緣安全距離外
+      let spawnPos = new THREE.Vector3();
+      let attempts = 0;
+      do {
+        const angle = Math.random() * Math.PI * 2;
+        const radius = 22 + Math.random() * 14;
+        spawnPos.set(Math.cos(angle) * radius, 0, Math.sin(angle) * radius);
+        attempts++;
+      } while (spawnPos.distanceTo(camera.position) < 15 && attempts < 20);
+
+      enemyGroup.position.copy(spawnPos);
+      scene.add(enemyGroup);
+
+      const maxEnemyHp = 80 + (waveNum - 1) * 20;
+      const enemyObj = {
+        mesh: enemyGroup,
+        hpBar: hpFill,
+        hp: maxEnemyHp,
+        maxHp: maxEnemyHp,
+        speed: 3.2 + Math.min(waveNum * 0.35, 3.0),
+        attackCooldown: 1.0 + Math.random(),
+        strafeDir: Math.random() > 0.5 ? 1 : -1
+      };
+
+      // 將子網格與敵人物件關聯，方便射線檢測
+      enemyGroup.traverse(child => {
+        if (child.isMesh) {
+          child.userData.enemyRef = enemyObj;
+        }
+      });
+
+      enemies.push(enemyObj);
+    }
+
+    // --- 7. 射擊、彈道光束、火花與換彈邏輯 ---
+    function shoot() {
+      if (isReloading || fireCooldown > 0) return;
+
+      if (ammo <= 0) {
+        sound.playEmptyClick();
+        fireCooldown = 0.25;
+        return;
+      }
+
+      // 消耗子彈並播放音效
+      ammo--;
+      fireCooldown = CONFIG.fireRate;
+      sound.playGunshot();
+      updateHUD();
+
+      // 武器後座力與槍口火光
+      weaponGroup.position.z = -0.34;
+      weaponGroup.rotation.x = 0.08;
+      pitch += 0.008; // 輕微槍口上跳
+      muzzleFlash.visible = true;
+      muzzleFlash.rotation.z = Math.random() * Math.PI;
+      muzzleLight.intensity = 3.5;
+
+      // 準心擴張回饋
+      expandCrosshair(14);
+
+      setTimeout(() => {
+        if (muzzleFlash) muzzleFlash.visible = false;
+        if (muzzleLight) muzzleLight.intensity = 0;
+      }, 45);
+
+      // 射線檢測 (從螢幕正中央準心發射)
+      const raycaster = new THREE.Raycaster();
+      raycaster.setFromCamera(new THREE.Vector2(0, 0), camera);
+
+      // 收集所有敵人模型與掩體
+      const enemyMeshes = [];
+      enemies.forEach(e => enemyMeshes.push(e.mesh));
+
+      const enemyHits = raycaster.intersectObjects(enemyMeshes, true);
+
+      // 計算子彈光束終點
+      const startPos = new THREE.Vector3();
+      muzzleFlash.getWorldPosition(startPos);
+      let endPos = raycaster.ray.origin.clone().add(raycaster.ray.direction.clone().multiplyScalar(80));
+
+      if (enemyHits.length > 0) {
+        const hit = enemyHits[0];
+        endPos = hit.point;
+        spawnSparks(hit.point, 0xfbbf24, 8);
+
+        const enemy = hit.object.userData.enemyRef;
+        if (enemy) {
+          const isHead = hit.object.userData.isHead;
+          const dmg = CONFIG.bulletDamage * (isHead ? CONFIG.headshotMultiplier : 1);
+          damageEnemy(enemy, dmg, isHead);
+        }
+      } else {
+        spawnSparks(endPos, 0x94a3b8, 4);
+      }
+
+      // 繪製金色曳光彈軌跡
+      createBulletTracer(startPos, endPos);
+
+      // 彈匣打空自動提示換彈
+      if (ammo === 0 && reserveAmmo > 0) {
+        startReload();
+      }
+    }
+
+    function damageEnemy(enemy, amount, isHeadshot) {
+      enemy.hp -= amount;
+      sound.playHitMarker(isHeadshot);
+      triggerHitMarkerUI();
+
+      // 更新敵人頭頂血條比例
+      const ratio = Math.max(0, enemy.hp / enemy.maxHp);
+      enemy.hpBar.scale.x = Math.max(0.001, ratio);
+
+      if (enemy.hp <= 0) {
+        // 敵人被擊毀爆炸火花
+        spawnSparks(enemy.mesh.position.clone().add(new THREE.Vector3(0, 1.2, 0)), 0xef4444, 18);
+        scene.remove(enemy.mesh);
+        const idx = enemies.indexOf(enemy);
+        if (idx > -1) enemies.splice(idx, 1);
+
+        kills++;
+        score += isHeadshot ? 150 : 100;
+        // 擊殺獎勵補充少量備彈
+        reserveAmmo = Math.min(240, reserveAmmo + 10);
+        updateHUD();
+
+        // 若該波敵人全滅，進入下一波
+        if (enemies.length === 0) {
+          wave++;
+          hp = Math.min(CONFIG.maxHp, hp + 20); // 過關回復 20 HP
+          setTimeout(() => {
+            if (!isGameOver) spawnWave(wave);
+          }, 1800);
+        }
+      }
+    }
+
+    function startReload() {
+      if (isReloading || ammo === CONFIG.magSize || reserveAmmo <= 0) return;
+      isReloading = true;
+      reloadTimer = CONFIG.reloadTime;
+      sound.playReload();
+      document.getElementById('reload-hint').textContent = '正在更換彈匣...';
+    }
+
+    function createBulletTracer(start, end) {
+      const geo = new THREE.BufferGeometry().setFromPoints([start, end]);
+      const mat = new THREE.LineBasicMaterial({
+        color: 0xfde047,
+        transparent: true,
+        opacity: 0.85
+      });
+      const line = new THREE.Line(geo, mat);
+      scene.add(line);
+      tracers.push({ line, life: 0.07 });
+    }
+
+    function spawnSparks(pos, colorHex, count) {
+      const geo = new THREE.BoxGeometry(0.08, 0.08, 0.08);
+      const mat = new THREE.MeshBasicMaterial({ color: colorHex });
+      for (let i = 0; i < count; i++) {
+        const mesh = new THREE.Mesh(geo, mat);
+        mesh.position.copy(pos);
+        const vel = new THREE.Vector3(
+          (Math.random() - 0.5) * 8,
+          Math.random() * 6 + 1,
+          (Math.random() - 0.5) * 8
+        );
+        scene.add(mesh);
+        particles.push({ mesh, vel, life: 0.25 + Math.random() * 0.15 });
+      }
+    }
+
+    // --- 8. 玩家移動、碰撞檢測與敵人 AI 更新 ---
+    function updatePlayer(dt) {
+      // 處理換彈進度
+      if (isReloading) {
+        reloadTimer -= dt;
+        // 換彈時槍身向下傾斜動畫
+        weaponGroup.rotation.x = THREE.MathUtils.lerp(weaponGroup.rotation.x, -0.55, dt * 10);
+        if (reloadTimer <= 0) {
+          const needed = CONFIG.magSize - ammo;
+          const transfer = Math.min(needed, reserveAmmo);
+          ammo += transfer;
+          reserveAmmo -= transfer;
+          isReloading = false;
+          document.getElementById('reload-hint').textContent = '[R] 鍵更換彈匣';
+          updateHUD();
+        }
+      } else {
+        // 槍身平滑回復原位
+        weaponGroup.position.z = THREE.MathUtils.lerp(weaponGroup.position.z, -0.42, dt * 12);
+        weaponGroup.rotation.x = THREE.MathUtils.lerp(weaponGroup.rotation.x, 0, dt * 12);
+      }
+
+      if (fireCooldown > 0) fireCooldown -= dt;
+      if (isMouseDown && !isReloading) shoot();
+
+      // 計算移動方向
+      const forward = new THREE.Vector3(-Math.sin(yaw), 0, -Math.cos(yaw));
+      const right = new THREE.Vector3(Math.cos(yaw), 0, -Math.sin(yaw));
+      const moveDir = new THREE.Vector3();
+
+      if (keys['KeyW']) moveDir.add(forward);
+      if (keys['KeyS']) moveDir.sub(forward);
+      if (keys['KeyD']) moveDir.add(right);
+      if (keys['KeyA']) moveDir.sub(right);
+
+      const isMoving = moveDir.lengthSq() > 0;
+      if (isMoving) moveDir.normalize();
+
+      const isSprinting = keys['ShiftLeft'] && isMoving;
+      const currentSpeed = isSprinting ? CONFIG.sprintSpeed : CONFIG.walkSpeed;
+
+      velocity.x = moveDir.x * currentSpeed;
+      velocity.z = moveDir.z * currentSpeed;
+
+      // 跳躍與重力
+      if (keys['Space'] && isGrounded) {
+        velocity.y = CONFIG.jumpForce;
+        isGrounded = false;
+      }
+      velocity.y -= CONFIG.gravity * dt;
+
+      // 分軸移動並進行掩體碰撞檢查 (滑牆處理)
+      const nextPos = camera.position.clone();
+      nextPos.x += velocity.x * dt;
+      if (!checkPlayerCollision(nextPos)) {
+        camera.position.x = nextPos.x;
+      }
+
+      nextPos.copy(camera.position);
+      nextPos.z += velocity.z * dt;
+      if (!checkPlayerCollision(nextPos)) {
+        camera.position.z = nextPos.z;
+      }
+
+      camera.position.y += velocity.y * dt;
+      if (camera.position.y <= CONFIG.playerHeight) {
+        camera.position.y = CONFIG.playerHeight;
+        velocity.y = 0;
+        isGrounded = true;
+      }
+
+      // 走路時武器自然擺動 (Weapon Bobbing)
+      if (isMoving && isGrounded) {
+        const bobFreq = isSprinting ? 14 : 9;
+        const bobAmt = isSprinting ? 0.018 : 0.009;
+        weaponGroup.position.y = -0.22 + Math.sin(clock.elapsedTime * bobFreq) * bobAmt;
+        weaponGroup.position.x = 0.24 + Math.cos(clock.elapsedTime * bobFreq * 0.5) * bobAmt;
+        expandCrosshair(isSprinting ? 10 : 5);
+      } else {
+        weaponGroup.position.y = THREE.MathUtils.lerp(weaponGroup.position.y, -0.22, dt * 8);
+        weaponGroup.position.x = THREE.MathUtils.lerp(weaponGroup.position.x, 0.24, dt * 8);
+      }
+
+      // 更新攝影機旋轉角
+      camera.rotation.y = yaw;
+      camera.rotation.x = pitch;
+    }
+
+    function checkPlayerCollision(pos) {
+      const playerRadius = 0.55;
+      const playerBox = new THREE.Box3(
+        new THREE.Vector3(pos.x - playerRadius, 0.2, pos.z - playerRadius),
+        new THREE.Vector3(pos.x + playerRadius, CONFIG.playerHeight, pos.z + playerRadius)
+      );
+      for (let i = 0; i < colliders.length; i++) {
+        if (playerBox.intersectsBox(colliders[i])) return true;
+      }
+      return false;
+    }
+
+    function updateEnemies(dt) {
+      const playerFlatPos = new THREE.Vector3(camera.position.x, 0, camera.position.z);
+
+      enemies.forEach(enemy => {
+        const enemyPos = enemy.mesh.position;
+        const toPlayer = playerFlatPos.clone().sub(enemyPos);
+        const dist = toPlayer.length();
+
+        // 讓敵人面向玩家
+        enemy.mesh.lookAt(playerFlatPos.x, 0, playerFlatPos.z);
+
+        // 保持戰術射擊距離 (約 7 公尺)，太遠就推進，太近就左右橫移
+        if (dist > 7.5) {
+          toPlayer.normalize();
+          const step = toPlayer.multiplyScalar(enemy.speed * dt);
+          const candidate = enemyPos.clone().add(step);
+          if (!checkEnemyCollision(candidate)) {
+            enemyPos.copy(candidate);
+          } else {
+            // 遇到貨櫃掩體時嘗試側向繞行
+            const side = new THREE.Vector3(-toPlayer.z, 0, toPlayer.x).multiplyScalar(enemy.strafeDir * enemy.speed * dt);
+            const sideCand = enemyPos.clone().add(side);
+            if (!checkEnemyCollision(sideCand)) enemyPos.copy(sideCand);
+          }
+        } else {
+          // 戰術橫移閃避
+          toPlayer.normalize();
+          const strafe = new THREE.Vector3(-toPlayer.z, 0, toPlayer.x).multiplyScalar(enemy.strafeDir * enemy.speed * 0.6 * dt);
+          const sideCand = enemyPos.clone().add(strafe);
+          if (!checkEnemyCollision(sideCand)) {
+            enemyPos.copy(sideCand);
+          } else {
+            enemy.strafeDir *= -1;
+          }
+        }
+
+        // 敵人開火攻擊玩家
+        enemy.attackCooldown -= dt;
+        if (enemy.attackCooldown <= 0 && dist < 28) {
+          enemy.attackCooldown = Math.max(0.85, 2.0 - wave * 0.12);
+          enemyFireAtPlayer(enemy);
+        }
+      });
+    }
+
+    function checkEnemyCollision(pos) {
+      const box = new THREE.Box3(
+        new THREE.Vector3(pos.x - 0.5, 0.2, pos.z - 0.5),
+        new THREE.Vector3(pos.x + 0.5, 2.0, pos.z + 0.5)
+      );
+      for (let i = 0; i < colliders.length; i++) {
+        if (box.intersectsBox(colliders[i])) return true;
+      }
+      return false;
+    }
+
+    function enemyFireAtPlayer(enemy) {
+      const origin = enemy.mesh.position.clone().add(new THREE.Vector3(0, 1.5, 0));
+      const target = camera.position.clone().add(new THREE.Vector3(
+        (Math.random() - 0.5) * 0.8,
+        -0.3,
+        (Math.random() - 0.5) * 0.8
+      ));
+
+      // 檢查敵人與玩家之間是否有貨櫃掩體擋住子彈
+      const dir = target.clone().sub(origin).normalize();
+      const dist = origin.distanceTo(target);
+      const ray = new THREE.Ray(origin, dir);
+      const hitPoint = new THREE.Vector3();
+
+      for (let i = 0; i < colliders.length; i++) {
+        if (ray.intersectBox(colliders[i], hitPoint)) {
+          if (origin.distanceTo(hitPoint) < dist) {
+            // 子彈打在掩體上！玩家成功利用掩體躲過攻擊
+            createBulletTracer(origin, hitPoint);
+            spawnSparks(hitPoint, 0x94a3b8, 3);
+            return;
+          }
+        }
+      }
+
+      // 沒有掩體阻擋，畫出敵方紅色雷射彈道並扣血
+      const geo = new THREE.BufferGeometry().setFromPoints([origin, target]);
+      const mat = new THREE.LineBasicMaterial({ color: 0xff3b3b, transparent: true, opacity: 0.9 });
+      const line = new THREE.Line(geo, mat);
+      scene.add(line);
+      tracers.push({ line, life: 0.09 });
+
+      takeDamage(8 + wave * 2);
+    }
+
+    function takeDamage(amount) {
+      if (isGameOver) return;
+      hp = Math.max(0, hp - amount);
+      updateHUD();
+
+      // 螢幕邊緣紅光閃爍
+      const vig = document.getElementById('damage-vignette');
+      vig.style.opacity = '1';
+      setTimeout(() => { vig.style.opacity = '0'; }, 180);
+
+      if (hp <= 0) {
+        triggerGameOver();
+      }
+    }
+
+    // --- 9. 特效更新與戰術雷達小地圖繪製 ---
+    function updateEffects(dt) {
+      for (let i = tracers.length - 1; i >= 0; i--) {
+        tracers[i].life -= dt;
+        if (tracers[i].life <= 0) {
+          scene.remove(tracers[i].line);
+          tracers[i].line.geometry.dispose();
+          tracers.splice(i, 1);
+        }
+      }
+
+      for (let i = particles.length - 1; i >= 0; i--) {
+        const p = particles[i];
+        p.life -= dt;
+        p.vel.y -= 15 * dt;
+        p.mesh.position.addScaledVector(p.vel, dt);
+        if (p.life <= 0) {
+          scene.remove(p.mesh);
+          particles.splice(i, 1);
+        }
+      }
+
+      // 準心自動收縮回中心
+      const offset = 0;
+      document.getElementById('ch-top').style.transform = `translate(-50%, ${-offset}px)`;
+      document.getElementById('ch-bottom').style.transform = `translate(-50%, ${offset}px)`;
+      document.getElementById('ch-left').style.transform = `translate(${-offset}px, -50%)`;
+      document.getElementById('ch-right').style.transform = `translate(${offset}px, -50%)`;
+    }
+
+    function expandCrosshair(px) {
+      document.getElementById('ch-top').style.transform = `translate(-50%, ${-px}px)`;
+      document.getElementById('ch-bottom').style.transform = `translate(-50%, ${px}px)`;
+      document.getElementById('ch-left').style.transform = `translate(${-px}px, -50%)`;
+      document.getElementById('ch-right').style.transform = `translate(${px}px, -50%)`;
+    }
+
+    function drawMinimap() {
+      const w = minimapCanvas.width;
+      const h = minimapCanvas.height;
+      const cx = w / 2;
+      const cy = h / 2;
+      const scale = 1.65;
+
+      minimapCtx.clearRect(0, 0, w, h);
+
+      // 雷達同心圓格線
+      minimapCtx.strokeStyle = 'rgba(16, 185, 129, 0.25)';
+      minimapCtx.lineWidth = 1;
+      [22, 44, 66].forEach(r => {
+        minimapCtx.beginPath();
+        minimapCtx.arc(cx, cy, r, 0, Math.PI * 2);
+        minimapCtx.stroke();
+      });
+
+      // 玩家視野扇形區
+      minimapCtx.fillStyle = 'rgba(56, 189, 248, 0.18)';
+      minimapCtx.beginPath();
+      minimapCtx.moveTo(cx, cy);
+      minimapCtx.arc(cx, cy, 66, -Math.PI / 2 - 0.5, -Math.PI / 2 + 0.5);
+      minimapCtx.closePath();
+      minimapCtx.fill();
+
+      // 繪製敵人紅點 (相對於玩家位置與朝向旋轉)
+      const cosY = Math.cos(yaw);
+      const sinY = Math.sin(yaw);
+
+      enemies.forEach(enemy => {
+        const dx = enemy.mesh.position.x - camera.position.x;
+        const dz = enemy.mesh.position.z - camera.position.z;
+
+        // 旋轉座標使雷達上方永遠是玩家準心方向
+        const rx = (dx * cosY - dz * sinY) * scale;
+        const rz = (dx * sinY + dz * cosY) * scale;
+
+        const dist = Math.hypot(rx, rz);
+        const clampedDist = Math.min(dist, 64);
+        const angle = Math.atan2(rz, rx);
+
+        const ex = cx + Math.cos(angle) * clampedDist;
+        const ey = cy + Math.sin(angle) * clampedDist;
+
+        minimapCtx.fillStyle = '#ef4444';
+        minimapCtx.beginPath();
+        minimapCtx.arc(ex, ey, 3.5, 0, Math.PI * 2);
+        minimapCtx.fill();
+      });
+
+      // 中央玩家三角箭頭
+      minimapCtx.fillStyle = '#38bdf8';
+      minimapCtx.beginPath();
+      minimapCtx.moveTo(cx, cy - 5);
+      minimapCtx.lineTo(cx - 4, cy + 4);
+      minimapCtx.lineTo(cx + 4, cy + 4);
+      minimapCtx.closePath();
+      minimapCtx.fill();
+    }
+
+    // --- 10. HUD 介面與遊戲流程控制 ---
+    function updateHUD() {
+      document.getElementById('hud-hp-text').textContent = hp;
+      const hpBar = document.getElementById('hud-hp-bar');
+      hpBar.style.width = `${(hp / CONFIG.maxHp) * 100}%`;
+      if (hp <= 30) {
+        hpBar.className = 'h-full bg-rose-500 rounded-full transition-all duration-150';
+      } else {
+        hpBar.className = 'h-full bg-gradient-to-r from-emerald-500 to-teal-400 rounded-full transition-all duration-150';
+      }
+
+      const ammoEl = document.getElementById('hud-ammo');
+      ammoEl.textContent = ammo;
+      ammoEl.className = ammo <= 7
+        ? 'text-3xl sm:text-4xl font-black mono-font text-rose-500'
+        : 'text-3xl sm:text-4xl font-black mono-font text-white';
+
+      document.getElementById('hud-reserve').textContent = reserveAmmo;
+      document.getElementById('hud-wave').textContent = wave;
+      document.getElementById('hud-enemies').textContent = enemies.length;
+      document.getElementById('hud-kills').textContent = kills;
+      document.getElementById('hud-score').textContent = String(score).padStart(4, '0');
+    }
+
+    function triggerHitMarkerUI() {
+      const hm = document.getElementById('hit-marker');
+      hm.classList.remove('hit-marker-active');
+      void hm.offsetWidth; // 強制重繪以重新觸發動畫
+      hm.classList.add('hit-marker-active');
+    }
+
+    function showBanner(text) {
+      const banner = document.getElementById('center-banner');
+      document.getElementById('banner-text').textContent = text;
+      banner.style.opacity = '1';
+      setTimeout(() => { banner.style.opacity = '0'; }, 2600);
+    }
+
+    function triggerGameOver() {
+      isGameOver = true;
+      isPlaying = false;
+      document.exitPointerLock();
+      hudEl.classList.add('hidden');
+      gameoverOverlay.classList.remove('hidden');
+      gameoverOverlay.classList.add('flex');
+
+      document.getElementById('final-wave').textContent = wave;
+      document.getElementById('final-kills').textContent = kills;
+      document.getElementById('final-score').textContent = score;
+    }
+
+    function resetGame() {
+      // 清除殘留敵人
+      enemies.forEach(e => scene.remove(e.mesh));
+      enemies.length = 0;
+
+      hp = CONFIG.maxHp;
+      ammo = CONFIG.magSize;
+      reserveAmmo = CONFIG.initialReserve;
+      isReloading = false;
+      score = 0;
+      kills = 0;
+      wave = 1;
+      isGameOver = false;
+
+      camera.position.set(0, CONFIG.playerHeight, 22);
+      yaw = 0;
+      pitch = 0;
+      velocity.set(0, 0, 0);
+
+      gameoverOverlay.classList.add('hidden');
+      gameoverOverlay.classList.remove('flex');
+      updateHUD();
+      spawnWave(1);
+    }
+
+    // --- 11. Pointer Lock 滑鼠鎖定與鍵盤事件監聽 ---
+    document.getElementById('start-btn').addEventListener('click', () => {
+      sound.init();
+      renderer.domElement.requestPointerLock();
+    });
+
+    document.getElementById('restart-btn').addEventListener('click', () => {
+      sound.init();
+      resetGame();
+      renderer.domElement.requestPointerLock();
+    });
+
+    document.addEventListener('pointerlockchange', () => {
+      if (document.pointerLockElement === renderer.domElement) {
+        isPlaying = true;
+        startOverlay.classList.add('hidden');
+        hudEl.classList.remove('hidden');
+        clock.getDelta(); // 避免暫停期間累積過大 dt
+      } else {
+        isPlaying = false;
+        isMouseDown = false;
+        if (!isGameOver) {
+          startOverlay.classList.remove('hidden');
+          hudEl.classList.add('hidden');
+        }
+      }
+    });
+
+    document.addEventListener('mousemove', (e) => {
+      if (!isPlaying) return;
+      yaw -= e.movementX * CONFIG.mouseSensitivity;
+      pitch -= e.movementY * CONFIG.mouseSensitivity;
+      // 限制上下抬頭低頭角度，避免翻轉
+      const maxPitch = Math.PI / 2 - 0.08;
+      pitch = Math.max(-maxPitch, Math.min(maxPitch, pitch));
+    });
+
+    document.addEventListener('mousedown', (e) => {
+      if (isPlaying && e.button === 0) {
+        isMouseDown = true;
+        shoot();
+      }
+    });
+
+    document.addEventListener('mouseup', (e) => {
+      if (e.button === 0) isMouseDown = false;
+    });
+
+    document.addEventListener('keydown', (e) => {
+      keys[e.code] = true;
+      if (e.code === 'KeyR' && isPlaying) {
+        startReload();
+      }
+    });
+
+    document.addEventListener('keyup', (e) => {
+      keys[e.code] = false;
+    });
+
+    function onWindowResize() {
+      camera.aspect = window.innerWidth / window.innerHeight;
+      camera.updateProjectionMatrix();
+      renderer.setSize(window.innerWidth, window.innerHeight);
+    }
+
+    // --- 12. 主遊戲動畫迴圈 ---
+    function animate() {
+      requestAnimationFrame(animate);
+      const dt = Math.min(clock.getDelta(), 0.05);
+
+      if (isPlaying && !isGameOver) {
+        updatePlayer(dt);
+        updateEnemies(dt);
+        updateEffects(dt);
+        drawMinimap();
+      }
+
+      renderer.render(scene, camera);
+    }
+
+    // 視窗載入完成後啟動遊戲
+    window.onload = function () {
+      initThree();
+      updateHUD();
+      spawnWave(1);
+      animate();
+    };
+  </script>
+</body>
+</html>
